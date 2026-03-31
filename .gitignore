@@ -1,0 +1,21 @@
+## Build output
+bin/
+obj/
+
+## User-specific files
+*.user
+*.rsuser
+*.suo
+
+## IDE metadata
+.vs/
+.vscode/
+
+## Logs and temp files
+*.log
+*.tmp
+*.temp
+
+## Test and coverage output
+TestResults/
+coverage/

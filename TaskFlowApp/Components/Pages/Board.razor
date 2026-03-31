@@ -1,0 +1,451 @@
+@page "/board"
+@using Microsoft.AspNetCore.Authorization
+@using System.Security.Claims
+@attribute [Authorize]
+@rendermode InteractiveServer
+
+<PageTitle>Task board</PageTitle>
+
+<h1>Task board</h1>
+
+@if (string.IsNullOrEmpty(userId))
+{
+    <p class="text-muted">Loading your session…</p>
+}
+else
+{
+    <div class="row g-3 mb-3">
+        <div class="col-md-4">
+            <label class="form-label">Search</label>
+            <input class="form-control" @bind="search" @bind:event="oninput" placeholder="Title or description" />
+        </div>
+        <div class="col-md-3">
+            <label class="form-label">Priority</label>
+            <select class="form-select" @bind="priorityFilter">
+                <option value="">All</option>
+                <option value="@((int)TaskPriority.Low)">Low</option>
+                <option value="@((int)TaskPriority.Medium)">Medium</option>
+                <option value="@((int)TaskPriority.High)">High</option>
+            </select>
+        </div>
+        <div class="col-md-3 d-flex align-items-end">
+            <button type="button" class="btn btn-outline-primary me-2" @onclick="ReloadAsync">Apply</button>
+            <button type="button" class="btn btn-outline-secondary" @onclick="ClearFiltersAsync">Clear</button>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrEmpty(statusMessage))
+    {
+        <div class="alert alert-info" role="status">@statusMessage</div>
+    }
+    @if (!string.IsNullOrEmpty(errorMessage))
+    {
+        <div class="alert alert-danger" role="alert">@errorMessage</div>
+    }
+
+    <div class="card mb-4">
+        <div class="card-header">New task</div>
+        <div class="card-body">
+            <EditForm Model="newTask" OnValidSubmit="CreateAsync">
+                <DataAnnotationsValidator />
+                <ValidationSummary />
+                <div class="row g-2">
+                    <div class="col-md-4">
+                        <label class="form-label">Title</label>
+                        <InputText class="form-control" @bind-Value="newTask.Title" />
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label">Priority</label>
+                        <InputSelect class="form-select" @bind-Value="newTask.Priority">
+                            @foreach (var p in Enum.GetValues<TaskPriority>())
+                            {
+                                <option value="@p">@p</option>
+                            }
+                        </InputSelect>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label">Start in</label>
+                        <InputSelect class="form-select" @bind-Value="newTask.Status">
+                            @foreach (var s in Enum.GetValues<WorkItemStatus>())
+                            {
+                                <option value="@s">@FormatStatus(s)</option>
+                            }
+                        </InputSelect>
+                    </div>
+                    <div class="col-md-12">
+                        <label class="form-label">Description</label>
+                        <InputTextArea class="form-control" rows="2" @bind-Value="newTask.Description" />
+                    </div>
+                    <div class="col-12">
+                        <button type="submit" class="btn btn-primary" disabled="@isBusy">Create</button>
+                    </div>
+                </div>
+            </EditForm>
+        </div>
+    </div>
+
+    @if (tasks is null)
+    {
+        <p><em>Loading tasks…</em></p>
+    }
+    else
+    {
+        <div class="board-columns row g-3">
+            @foreach (var column in Columns)
+            {
+                <div class="col-lg-4">
+                    <div class="board-column card h-100">
+                        <div class="card-header fw-semibold">@FormatStatus(column)</div>
+                        <div class="card-body d-flex flex-column gap-2">
+                            @foreach (var task in tasks.Where(t => t.Status == column))
+                            {
+                                <div class="card task-card shadow-sm">
+                                    <div class="card-body py-2 px-3">
+                                        <div class="d-flex justify-content-between align-items-start gap-2">
+                                            <div class="flex-grow-1">
+                                                <div class="fw-semibold">@task.Title</div>
+                                                @if (!string.IsNullOrWhiteSpace(task.Description))
+                                                {
+                                                    <div class="small text-muted text-truncate-3">@task.Description</div>
+                                                }
+                                                <div class="mt-1">
+                                                    <span class="badge @PriorityBadgeClass(task.Priority)">@task.Priority</span>
+                                                    <span class="text-muted small ms-1">Updated @task.UpdatedUtc.LocalDateTime.ToString("g")</span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <div class="d-flex flex-wrap gap-1 mt-2">
+                                            <select class="form-select form-select-sm" value="@((int)task.Status)" @onchange="e => MoveStatusAsync(task.Id, e)">
+                                                @foreach (var s in Enum.GetValues<WorkItemStatus>())
+                                                {
+                                                    <option value="@((int)s)">@FormatStatus(s)</option>
+                                                }
+                                            </select>
+                                            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => BeginEdit(task)" disabled="@isBusy">Edit</button>
+                                            <button type="button" class="btn btn-sm btn-outline-danger" @onclick="() => DeleteAsync(task.Id)" disabled="@isBusy">Delete</button>
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                            @if (!tasks.Any(t => t.Status == column))
+                            {
+                                <p class="text-muted small mb-0">No tasks.</p>
+                            }
+                        </div>
+                    </div>
+                </div>
+            }
+        </div>
+    }
+
+    @if (editing is not null)
+    {
+        <div class="modal-backdrop fade show"></div>
+        <div class="modal d-block" tabindex="-1" role="dialog">
+            <div class="modal-dialog modal-lg modal-dialog-centered">
+                <div class="modal-content">
+                    <div class="modal-header">
+                        <h2 class="modal-title fs-5">Edit task</h2>
+                        <button type="button" class="btn-close" aria-label="Close" @onclick="CancelEdit"></button>
+                    </div>
+                    <div class="modal-body">
+                        <EditForm Model="editing" OnValidSubmit="SaveEditAsync">
+                            <DataAnnotationsValidator />
+                            <ValidationSummary />
+                            <div class="mb-2">
+                                <label class="form-label">Title</label>
+                                <InputText class="form-control" @bind-Value="editing.Title" />
+                            </div>
+                            <div class="mb-2">
+                                <label class="form-label">Description</label>
+                                <InputTextArea class="form-control" rows="3" @bind-Value="editing.Description" />
+                            </div>
+                            <div class="row g-2">
+                                <div class="col-md-6">
+                                    <label class="form-label">Status</label>
+                                    <InputSelect class="form-select" @bind-Value="editing.Status">
+                                        @foreach (var s in Enum.GetValues<WorkItemStatus>())
+                                        {
+                                            <option value="@s">@FormatStatus(s)</option>
+                                        }
+                                    </InputSelect>
+                                </div>
+                                <div class="col-md-6">
+                                    <label class="form-label">Priority</label>
+                                    <InputSelect class="form-select" @bind-Value="editing.Priority">
+                                        @foreach (var p in Enum.GetValues<TaskPriority>())
+                                        {
+                                            <option value="@p">@p</option>
+                                        }
+                                    </InputSelect>
+                                </div>
+                            </div>
+                            <div class="mt-3 d-flex gap-2">
+                                <button type="submit" class="btn btn-primary" disabled="@isBusy">Save</button>
+                                <button type="button" class="btn btn-outline-secondary" @onclick="CancelEdit" disabled="@isBusy">Cancel</button>
+                            </div>
+                        </EditForm>
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+@code {
+    private static readonly WorkItemStatus[] Columns =
+    [
+        WorkItemStatus.Backlog,
+        WorkItemStatus.InProgress,
+        WorkItemStatus.Done
+    ];
+
+    [Inject]
+    private AuthenticationStateProvider AuthenticationStateProvider { get; set; } = default!;
+
+    [Inject]
+    private ITaskService TaskService { get; set; } = default!;
+
+    private string? userId;
+    private IReadOnlyList<TaskItem>? tasks;
+    private string search = string.Empty;
+    private string priorityFilter = string.Empty;
+    private string? statusMessage;
+    private string? errorMessage;
+    private bool isBusy;
+
+    private NewTaskModel newTask = new();
+
+    private EditTaskModel? editing;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var auth = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+        userId = auth.User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (!string.IsNullOrEmpty(userId))
+        {
+            await ReloadAsync();
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        errorMessage = null;
+        if (string.IsNullOrEmpty(userId))
+        {
+            return;
+        }
+
+        TaskPriority? p = null;
+        if (int.TryParse(priorityFilter, out var pi))
+        {
+            p = (TaskPriority)pi;
+        }
+
+        tasks = await TaskService.GetTasksAsync(userId, search, p);
+    }
+
+    private async Task ClearFiltersAsync()
+    {
+        search = string.Empty;
+        priorityFilter = string.Empty;
+        await ReloadAsync();
+    }
+
+    private async Task CreateAsync()
+    {
+        if (string.IsNullOrEmpty(userId))
+        {
+            return;
+        }
+
+        isBusy = true;
+        errorMessage = null;
+        try
+        {
+            await TaskService.CreateAsync(userId, newTask.Title, newTask.Description, newTask.Status, newTask.Priority);
+            newTask = new NewTaskModel();
+            statusMessage = "Task created.";
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task MoveStatusAsync(Guid id, ChangeEventArgs e)
+    {
+        if (string.IsNullOrEmpty(userId) || e.Value is null)
+        {
+            return;
+        }
+
+        if (!int.TryParse(e.Value.ToString(), out var raw))
+        {
+            return;
+        }
+
+        var next = (WorkItemStatus)raw;
+        var existing = await TaskService.GetByIdAsync(userId, id);
+        if (existing is null)
+        {
+            errorMessage = "Task not found.";
+            return;
+        }
+
+        isBusy = true;
+        errorMessage = null;
+        try
+        {
+            await TaskService.UpdateAsync(userId, id, existing.Title, existing.Description, next, existing.Priority);
+            statusMessage = "Status updated.";
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private void BeginEdit(TaskItem task)
+    {
+        editing = new EditTaskModel
+        {
+            Id = task.Id,
+            Title = task.Title,
+            Description = task.Description,
+            Status = task.Status,
+            Priority = task.Priority
+        };
+    }
+
+    private void CancelEdit()
+    {
+        editing = null;
+    }
+
+    private async Task SaveEditAsync()
+    {
+        if (string.IsNullOrEmpty(userId) || editing is null)
+        {
+            return;
+        }
+
+        isBusy = true;
+        errorMessage = null;
+        try
+        {
+            var updated = await TaskService.UpdateAsync(
+                userId,
+                editing.Id,
+                editing.Title,
+                editing.Description,
+                editing.Status,
+                editing.Priority);
+
+            if (updated is null)
+            {
+                errorMessage = "Task not found.";
+            }
+            else
+            {
+                statusMessage = "Task saved.";
+                editing = null;
+                await ReloadAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task DeleteAsync(Guid id)
+    {
+        if (string.IsNullOrEmpty(userId))
+        {
+            return;
+        }
+
+        isBusy = true;
+        errorMessage = null;
+        try
+        {
+            var ok = await TaskService.DeleteAsync(userId, id);
+            statusMessage = ok ? "Task deleted." : "Task not found.";
+            if (editing?.Id == id)
+            {
+                editing = null;
+            }
+
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private static string FormatStatus(WorkItemStatus status) => status switch
+    {
+        WorkItemStatus.Backlog => "Backlog",
+        WorkItemStatus.InProgress => "In progress",
+        WorkItemStatus.Done => "Done",
+        _ => status.ToString()
+    };
+
+    private static string PriorityBadgeClass(TaskPriority priority) => priority switch
+    {
+        TaskPriority.Low => "text-bg-secondary",
+        TaskPriority.Medium => "text-bg-warning",
+        TaskPriority.High => "text-bg-danger",
+        _ => "text-bg-secondary"
+    };
+
+    private sealed class NewTaskModel
+    {
+        [System.ComponentModel.DataAnnotations.Required]
+        [System.ComponentModel.DataAnnotations.StringLength(200)]
+        public string Title { get; set; } = string.Empty;
+
+        [System.ComponentModel.DataAnnotations.StringLength(2000)]
+        public string? Description { get; set; }
+
+        public TaskPriority Priority { get; set; } = TaskPriority.Medium;
+
+        public WorkItemStatus Status { get; set; } = WorkItemStatus.Backlog;
+    }
+
+    private sealed class EditTaskModel
+    {
+        public Guid Id { get; set; }
+
+        [System.ComponentModel.DataAnnotations.Required]
+        [System.ComponentModel.DataAnnotations.StringLength(200)]
+        public string Title { get; set; } = string.Empty;
+
+        [System.ComponentModel.DataAnnotations.StringLength(2000)]
+        public string? Description { get; set; }
+
+        public WorkItemStatus Status { get; set; }
+
+        public TaskPriority Priority { get; set; }
+    }
+}

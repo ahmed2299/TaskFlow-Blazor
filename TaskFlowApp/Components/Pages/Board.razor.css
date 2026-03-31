@@ -1,0 +1,14 @@
+.board-column .card-body {
+    min-height: 12rem;
+}
+
+.text-truncate-3 {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.task-card {
+    border: 1px solid rgba(0, 0, 0, 0.08);
+}
